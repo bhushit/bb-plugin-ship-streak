@@ -1,0 +1,285 @@
+/* bb-plugin-usage styles. Colors derive from the host theme tokens so the
+   dashboard follows light/dark and custom palettes automatically. */
+
+.usage-root {
+  color: var(--foreground);
+}
+
+/* ---- Stat cards ---- */
+.usage-stat {
+  background: var(--card);
+}
+
+/* ---- Today block ---- */
+.usage-today {
+  display: flex;
+  align-items: stretch;
+  gap: 24px;
+}
+@media (max-width: 640px) {
+  .usage-today {
+    flex-direction: column;
+    gap: 16px;
+  }
+}
+.usage-band-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.usage-band {
+  position: relative;
+  height: 40px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--muted) 50%, transparent);
+  overflow: hidden;
+}
+.usage-band-seg {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  border-radius: 4px;
+  background: var(--primary, var(--foreground));
+}
+.usage-band-now {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: var(--foreground);
+  opacity: 0.6;
+}
+.usage-band-axis {
+  position: relative;
+  height: 14px;
+  margin-top: 5px;
+}
+.usage-band-tick {
+  position: absolute;
+  transform: translateX(-50%);
+  font-size: 10px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.usage-readouts {
+  display: flex;
+  align-items: center;
+}
+.usage-readout {
+  padding: 0 16px;
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.usage-readout:first-child {
+  border-left: none;
+  padding-left: 0;
+}
+/* On narrow screens the band stacks above; lay the readouts out as an even
+   grid so they wrap instead of clipping off the edge, and drop the dividers. */
+@media (max-width: 640px) {
+  .usage-readouts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(68px, 1fr));
+    gap: 14px 10px;
+    align-items: start;
+  }
+  .usage-readout {
+    padding: 0;
+    border-left: none;
+  }
+}
+.usage-readout-value {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--foreground);
+  line-height: 1.1;
+}
+.usage-readout-label {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-top: 3px;
+}
+
+/* ---- Heatmap ---- */
+.usage-heatmap-scroll {
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+.usage-heat-label {
+  font-size: 9px;
+  fill: var(--muted-foreground);
+}
+.usage-heat-cell {
+  transition: outline-color 120ms ease;
+  outline: 1px solid transparent;
+}
+.usage-heat-cell:hover {
+  outline: 1px solid var(--ring);
+}
+.usage-heat-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+}
+/* Empty cells stay a clearly-visible grid; filled cells ramp in the single
+   app accent so the calendar rhymes with the Today band and the charts. */
+.usage-heat-l0 {
+  fill: color-mix(in srgb, var(--foreground) 9%, transparent);
+  background: color-mix(in srgb, var(--foreground) 9%, transparent);
+}
+.usage-heat-l1 {
+  fill: color-mix(in srgb, var(--primary, var(--foreground)) 34%, transparent);
+  background: color-mix(in srgb, var(--primary, var(--foreground)) 34%, transparent);
+}
+.usage-heat-l2 {
+  fill: color-mix(in srgb, var(--primary, var(--foreground)) 56%, transparent);
+  background: color-mix(in srgb, var(--primary, var(--foreground)) 56%, transparent);
+}
+.usage-heat-l3 {
+  fill: color-mix(in srgb, var(--primary, var(--foreground)) 78%, transparent);
+  background: color-mix(in srgb, var(--primary, var(--foreground)) 78%, transparent);
+}
+.usage-heat-l4 {
+  fill: var(--primary, var(--foreground));
+  background: var(--primary, var(--foreground));
+}
+
+/* ---- Vertical bars (timeline / tokens) ---- */
+.usage-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 140px;
+  overflow-x: auto;
+  padding-top: 4px;
+}
+.usage-bar-col {
+  flex: 1 0 6px;
+  min-width: 4px;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+}
+.usage-bar-track {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  border-radius: 3px;
+}
+.usage-bar-fill {
+  width: 100%;
+  border-radius: 3px 3px 2px 2px;
+  background: color-mix(in srgb, var(--primary, var(--foreground)) 55%, transparent);
+  transition: background 120ms ease;
+}
+.usage-bar-col:hover .usage-bar-fill {
+  background: var(--primary, var(--foreground));
+}
+
+/* ---- Horizontal bars (projects / milestones) ---- */
+.usage-hbar-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 70%, transparent);
+  overflow: hidden;
+}
+.usage-hbar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary, var(--foreground));
+}
+
+/* ---- Segmented controls ---- */
+.usage-segmented {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: calc(var(--radius) - 2px);
+  background: color-mix(in srgb, var(--muted) 60%, transparent);
+}
+.usage-seg {
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: calc(var(--radius) - 4px);
+  color: var(--muted-foreground);
+}
+.usage-seg:hover {
+  color: var(--foreground);
+}
+.usage-seg-on {
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+}
+
+/* ---- Tabs ---- */
+.usage-tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+}
+.usage-tab {
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+.usage-tab:hover {
+  color: var(--foreground);
+}
+.usage-tab-on {
+  color: var(--foreground);
+  border-bottom-color: var(--foreground);
+}
+
+/* ---- Nudge banner ---- */
+.usage-nudge {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  font-size: 13px;
+  border-radius: calc(var(--radius) - 2px);
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+  border: 1px solid var(--border);
+  color: var(--foreground);
+}
+
+/* ---- Badges ---- */
+.usage-badge {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: calc(var(--radius) - 2px);
+  border: 1px solid var(--border);
+}
+.usage-badge-on {
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+.usage-badge-off {
+  opacity: 0.45;
+  filter: grayscale(0.6);
+}
+
+/* ---- Chips ---- */
+.usage-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  font-size: 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 60%, transparent);
+  color: var(--foreground);
+}
