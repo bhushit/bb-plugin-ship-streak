@@ -251,14 +251,35 @@
   background: var(--primary, var(--foreground));
 }
 
-/* ---- Vertical bars (timeline / tokens) ---- */
+/* ---- Vertical bars (timeline) ---- */
+.usage-bars-scroll {
+  overflow-x: auto;
+}
 .usage-bars {
   display: flex;
   align-items: flex-end;
   gap: 2px;
   height: 140px;
-  overflow-x: auto;
   padding-top: 4px;
+}
+.usage-bar-axis {
+  display: flex;
+  gap: 2px;
+  margin-top: 6px;
+  height: 14px;
+}
+.usage-bar-axis-cell {
+  flex: 1 0 6px;
+  min-width: 4px;
+  position: relative;
+}
+.usage-bar-axis-label {
+  position: absolute;
+  left: 0;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--muted-foreground);
+  white-space: nowrap;
 }
 .usage-bar-col {
   flex: 1 0 6px;

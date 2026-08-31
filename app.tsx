@@ -430,6 +430,10 @@ function Timeline({
     ? `${groupLabel(hovered[0], group)} · ${describeMetric(hovered[1], metric)}`
     : `${describeMetric(total, metric)} · per ${group}`;
 
+  // ~6 evenly-spaced x-axis labels, always including the last bucket.
+  const tickStep = Math.max(1, Math.ceil(bars.length / 6));
+  const showTick = (i: number) => i === bars.length - 1 || (bars.length - 1 - i) % tickStep === 0;
+
   return (
     <div>
       <div className="usage-chart-head">
@@ -442,22 +446,31 @@ function Timeline({
         </div>
         <span className="usage-chart-readout tabular-nums">{readout}</span>
       </div>
-      <div className="usage-bars">
-        {bars.map(([key, value]) => (
-          <div
-            key={key}
-            className="usage-bar-col"
-            onMouseEnter={() => setHover(key)}
-            onMouseLeave={() => setHover((h) => (h === key ? null : h))}
-          >
-            <div className="usage-bar-track">
-              <div
-                className={cn("usage-bar-fill", hover === key && "usage-bar-fill-on")}
-                style={{ height: `${Math.max(2, (value / max) * 100)}%` }}
-              />
+      <div className="usage-bars-scroll">
+        <div className="usage-bars">
+          {bars.map(([key, value]) => (
+            <div
+              key={key}
+              className="usage-bar-col"
+              onMouseEnter={() => setHover(key)}
+              onMouseLeave={() => setHover((h) => (h === key ? null : h))}
+            >
+              <div className="usage-bar-track">
+                <div
+                  className={cn("usage-bar-fill", hover === key && "usage-bar-fill-on")}
+                  style={{ height: `${Math.max(2, (value / max) * 100)}%` }}
+                />
+              </div>
             </div>
-          </div>
-        ))}
+          ))}
+        </div>
+        <div className="usage-bar-axis">
+          {bars.map(([key], i) => (
+            <div key={key} className="usage-bar-axis-cell">
+              {showTick(i) ? <span className="usage-bar-axis-label">{groupLabel(key, group)}</span> : null}
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   );
@@ -843,7 +856,7 @@ function UsagePage() {
       <div className="usage-root mx-auto w-full max-w-4xl p-4 md:p-6 space-y-5">
         {/* Header */}
         <div className="flex items-center justify-between gap-3">
-          <h2 className="text-xl font-semibold text-foreground">AI Activity</h2>
+          <h2 className="text-xl font-semibold text-foreground">Ship Streak</h2>
           <Button size="sm" variant="outline" onClick={backfill}>
             Import history
           </Button>
@@ -897,17 +910,17 @@ function UsagePage() {
               ))}
             </div>
             <div className="usage-segmented">
-              <button className={cn("usage-seg", metric === "activeTime" && "usage-seg-on")} onClick={() => setMetric("activeTime")}>
-                Time
-              </button>
-              <button className={cn("usage-seg", metric === "threads" && "usage-seg-on")} onClick={() => setMetric("threads")}>
-                Threads
-              </button>
               {data.trackTokens ? (
                 <button className={cn("usage-seg", metric === "tokens" && "usage-seg-on")} onClick={() => setMetric("tokens")}>
                   Tokens
                 </button>
               ) : null}
+              <button className={cn("usage-seg", metric === "threads" && "usage-seg-on")} onClick={() => setMetric("threads")}>
+                Threads
+              </button>
+              <button className={cn("usage-seg", metric === "activeTime" && "usage-seg-on")} onClick={() => setMetric("activeTime")}>
+                Time
+              </button>
             </div>
           </div>
         </div>
@@ -959,7 +972,7 @@ function UsagePage() {
 export default definePluginApp((app) => {
   app.slots.navPanel({
     id: "activity",
-    title: "AI Activity",
+    title: "Ship Streak",
     icon: "BarChart3",
     path: "activity",
     component: UsagePage,

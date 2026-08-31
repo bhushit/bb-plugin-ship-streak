@@ -11,8 +11,8 @@
     "test": "vitest run"
   },
   "bb": {
-    "name": "AI Activity",
-    "description": "A GitHub-style activity dashboard for your AI usage: calendar heatmap, timeline, cross-project comparison, streaks, badges and milestones — with optional token metrics. All data stays local.",
+    "name": "Ship Streak",
+    "description": "A GitHub-style dashboard for AI-assisted building: streak calendar, active time, threads, cross-project view, and a harness/model breakdown — with optional token metrics. All data stays local.",
     "branding": {
       "icon": "./assets/icon.svg"
     },
