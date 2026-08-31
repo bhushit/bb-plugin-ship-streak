@@ -1,26 +1,124 @@
 /* bb-plugin-usage styles. Colors derive from the host theme tokens so the
    dashboard follows light/dark and custom palettes automatically. */
 
+/* The panel body is fixed-height; this is the page's own scroll region. */
+.usage-scroll {
+  height: 100%;
+  overflow-y: auto;
+}
 .usage-root {
   color: var(--foreground);
 }
 
-/* ---- Stat cards ---- */
-.usage-stat {
-  background: var(--card);
+/* ---- Provider (harness) icon: themed currentColor mask ---- */
+.usage-provider-icon {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  background-color: currentColor;
+  mask-size: contain;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  flex: none;
+}
+
+/* ---- History controls row (tabs + range/metric) ---- */
+.usage-controls {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+/* ---- Labeled divider into the all-time section ---- */
+.usage-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-top: 2px;
+}
+.usage-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+.usage-divider-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted-foreground);
+}
+
+/* ---- Chart header: title left, live readout right ---- */
+.usage-chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  min-height: 24px;
+}
+.usage-chart-readout {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+
+/* ---- Big number (tokens hero) ---- */
+.usage-bignum {
+  font-size: 34px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: var(--foreground);
+}
+
+/* ---- Share bar (harness breakdown) — shades of the one accent ---- */
+.usage-share {
+  display: flex;
+  height: 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--muted) 50%, transparent);
+}
+.usage-share-seg {
+  height: 100%;
+}
+.usage-share-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  flex: none;
+}
+.usage-share-0 {
+  background: var(--primary, var(--foreground));
+}
+.usage-share-1 {
+  background: color-mix(in srgb, var(--primary, var(--foreground)) 68%, transparent);
+}
+.usage-share-2 {
+  background: color-mix(in srgb, var(--primary, var(--foreground)) 46%, transparent);
+}
+.usage-share-3 {
+  background: color-mix(in srgb, var(--primary, var(--foreground)) 30%, transparent);
+}
+.usage-share-4 {
+  background: color-mix(in srgb, var(--primary, var(--foreground)) 18%, transparent);
 }
 
 /* ---- Today block ---- */
 .usage-today {
   display: flex;
-  align-items: stretch;
-  gap: 24px;
-}
-@media (max-width: 640px) {
-  .usage-today {
-    flex-direction: column;
-    gap: 16px;
-  }
+  flex-direction: column;
+  gap: 16px;
 }
 .usage-band-wrap {
   flex: 1;
@@ -68,6 +166,7 @@
   align-items: center;
 }
 .usage-readout {
+  flex: 1;
   padding: 0 16px;
   border-left: 1px solid var(--border);
   display: flex;
@@ -116,11 +215,12 @@
   fill: var(--muted-foreground);
 }
 .usage-heat-cell {
-  transition: outline-color 120ms ease;
-  outline: 1px solid transparent;
+  cursor: default;
 }
 .usage-heat-cell:hover {
-  outline: 1px solid var(--ring);
+  stroke: var(--foreground);
+  stroke-width: 1.5px;
+  paint-order: stroke;
 }
 .usage-heat-swatch {
   display: inline-block;
@@ -180,7 +280,8 @@
   background: color-mix(in srgb, var(--primary, var(--foreground)) 55%, transparent);
   transition: background 120ms ease;
 }
-.usage-bar-col:hover .usage-bar-fill {
+.usage-bar-col:hover .usage-bar-fill,
+.usage-bar-fill-on {
   background: var(--primary, var(--foreground));
 }
 
@@ -240,20 +341,17 @@
 }
 .usage-tab-on {
   color: var(--foreground);
-  border-bottom-color: var(--foreground);
+  border-bottom-color: var(--primary, var(--foreground));
 }
 
 /* ---- Nudge banner ---- */
 .usage-nudge {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 10px 14px;
-  font-size: 13px;
-  border-radius: calc(var(--radius) - 2px);
-  background: color-mix(in srgb, var(--foreground) 5%, transparent);
-  border: 1px solid var(--border);
-  color: var(--foreground);
+  gap: 7px;
+  padding: 2px 2px;
+  font-size: 12px;
+  color: var(--muted-foreground);
 }
 
 /* ---- Badges ---- */

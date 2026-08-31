@@ -254,7 +254,7 @@ export function computeBadges(t: Totals, streak: Streak): Badge[] {
       id: "month-streak",
       label: "Unstoppable",
       description: "30-day activity streak",
-      icon: "⚡",
+      icon: "🥵",
       earned: streak.longest >= 30,
     },
     {
@@ -268,14 +268,14 @@ export function computeBadges(t: Totals, streak: Streak): Badge[] {
       id: "multitasker",
       label: "Multitasker",
       description: "Worked across 3+ projects in a single day",
-      icon: "🎯",
+      icon: "😏",
       earned: t.maxProjectsInADay >= 3,
     },
     {
       id: "polyglot",
       label: "Polyglot",
       description: "Used 3 or more AI providers",
-      icon: "🌐",
+      icon: "🦾",
       earned: t.providers >= 3,
     },
     {

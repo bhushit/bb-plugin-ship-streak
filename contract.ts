@@ -53,7 +53,26 @@ export const rpcContract = defineRpcContract({
       activeDates: z.array(z.string()),
       todayActiveMs: z.number(),
       todaySessions: z.array(z.object({ startedAt: z.number(), endedAt: z.number() })),
-      providers: z.array(z.object({ providerId: z.string(), sessions: z.number() })),
+      providers: z.array(
+        z.object({
+          providerId: z.string(),
+          threads: z.number(),
+          sessions: z.number(),
+          activeMs: z.number(),
+          turns: z.number(),
+          tokensTotal: z.number(),
+        }),
+      ),
+      models: z.array(
+        z.object({
+          model: z.string(),
+          threads: z.number(),
+          sessions: z.number(),
+          activeMs: z.number(),
+          turns: z.number(),
+          tokensTotal: z.number(),
+        }),
+      ),
     }),
   },
   // Force a recompute + optional backfill of thread history from bb.

@@ -34,6 +34,8 @@ export const migrations: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_sessions_date ON sessions(date)`,
   `CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id)`,
   `CREATE INDEX IF NOT EXISTS idx_meta_date ON thread_meta(first_date)`,
+  `ALTER TABLE sessions ADD COLUMN model TEXT`,
+  `ALTER TABLE thread_meta ADD COLUMN model TEXT`,
 ];
 
 export interface ThreadMeta {
@@ -42,6 +44,7 @@ export interface ThreadMeta {
   providerId: string;
   createdAt: number;
   firstDate: string;
+  model: string | null;
 }
 
 export interface SessionRow {
@@ -57,6 +60,7 @@ export interface SessionRow {
   tokensIn: number;
   tokensOut: number;
   tokensTotal: number;
+  model: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -66,20 +70,44 @@ export interface SessionRow {
 /** Records the first time we see a thread. Idempotent on thread_id. */
 export function upsertThreadMeta(db: Database, m: ThreadMeta): void {
   db.prepare(
-    `INSERT INTO thread_meta (thread_id, project_id, provider_id, created_at, first_date)
-     VALUES (@threadId, @projectId, @providerId, @createdAt, @firstDate)
+    `INSERT INTO thread_meta (thread_id, project_id, provider_id, created_at, first_date, model)
+     VALUES (@threadId, @projectId, @providerId, @createdAt, @firstDate, @model)
      ON CONFLICT(thread_id) DO NOTHING`,
   ).run(m);
+}
+
+/** Sets a thread's model once we learn it, without overwriting a known value. */
+export function setThreadModel(db: Database, threadId: string, model: string): void {
+  db.prepare(
+    `UPDATE thread_meta SET model = ? WHERE thread_id = ? AND (model IS NULL OR model = '')`,
+  ).run(model, threadId);
+}
+
+/**
+ * Attributes model-less sessions to their thread's known model, so the
+ * per-model time/token view is consistent with the per-model thread view.
+ * Approximate (a thread is assumed to keep one model); returns rows changed.
+ */
+export function backfillSessionModels(db: Database): number {
+  const info = db
+    .prepare(
+      `UPDATE sessions
+          SET model = (SELECT tm.model FROM thread_meta tm WHERE tm.thread_id = sessions.thread_id)
+        WHERE (sessions.model IS NULL OR sessions.model = '')
+          AND (SELECT tm.model FROM thread_meta tm WHERE tm.thread_id = sessions.thread_id) IS NOT NULL`,
+    )
+    .run();
+  return info.changes;
 }
 
 export function insertSession(db: Database, s: SessionRow): void {
   db.prepare(
     `INSERT INTO sessions
        (thread_id, project_id, provider_id, date, started_at, ended_at,
-        active_ms, turns, outcome, tokens_in, tokens_out, tokens_total)
+        active_ms, turns, outcome, tokens_in, tokens_out, tokens_total, model)
      VALUES
        (@threadId, @projectId, @providerId, @date, @startedAt, @endedAt,
-        @activeMs, @turns, @outcome, @tokensIn, @tokensOut, @tokensTotal)`,
+        @activeMs, @turns, @outcome, @tokensIn, @tokensOut, @tokensTotal, @model)`,
   ).run(s);
 }
 
@@ -88,7 +116,7 @@ export function getThreadMeta(db: Database, threadId: string): ThreadMeta | unde
     .prepare(
       `SELECT thread_id AS threadId, project_id AS projectId,
               provider_id AS providerId, created_at AS createdAt,
-              first_date AS firstDate
+              first_date AS firstDate, model
          FROM thread_meta WHERE thread_id = ?`,
     )
     .get(threadId) as ThreadMeta | undefined;
@@ -303,12 +331,78 @@ export function sessionsOn(db: Database, date: string): { startedAt: number; end
     .all(date) as { startedAt: number; endedAt: number }[];
 }
 
-/** Distinct provider ids seen, most-used first. */
-export function providerBreakdown(db: Database): { providerId: string; sessions: number }[] {
-  return db
+export interface HarnessAgg {
+  providerId: string;
+  threads: number;
+  sessions: number;
+  activeMs: number;
+  turns: number;
+  tokensTotal: number;
+}
+
+/** Per-harness (provider) aggregation over [from, to], by every metric. */
+export function providerAgg(db: Database, from: string, to: string): HarnessAgg[] {
+  const rows = db
     .prepare(
-      `SELECT provider_id AS providerId, COUNT(*) AS sessions
-         FROM sessions GROUP BY provider_id ORDER BY sessions DESC`,
+      `SELECT p.provider_id AS providerId,
+              COALESCE(t.threads, 0) AS threads,
+              COALESCE(s.sessions, 0) AS sessions,
+              COALESCE(s.activeMs, 0) AS activeMs,
+              COALESCE(s.turns, 0) AS turns,
+              COALESCE(s.tokensTotal, 0) AS tokensTotal
+         FROM (
+           SELECT DISTINCT provider_id FROM thread_meta WHERE first_date BETWEEN ? AND ?
+           UNION SELECT DISTINCT provider_id FROM sessions WHERE date BETWEEN ? AND ?
+         ) p
+         LEFT JOIN (
+           SELECT provider_id, COUNT(*) AS threads FROM thread_meta
+             WHERE first_date BETWEEN ? AND ? GROUP BY provider_id
+         ) t ON t.provider_id = p.provider_id
+         LEFT JOIN (
+           SELECT provider_id, COUNT(*) AS sessions, SUM(active_ms) AS activeMs,
+                  SUM(turns) AS turns, SUM(tokens_total) AS tokensTotal
+             FROM sessions WHERE date BETWEEN ? AND ? GROUP BY provider_id
+         ) s ON s.provider_id = p.provider_id`,
     )
-    .all() as { providerId: string; sessions: number }[];
+    .all(from, to, from, to, from, to, from, to) as HarnessAgg[];
+  return rows.sort((a, b) => b.activeMs - a.activeMs || b.threads - a.threads);
+}
+
+export interface ModelAgg {
+  model: string;
+  threads: number;
+  sessions: number;
+  activeMs: number;
+  turns: number;
+  tokensTotal: number;
+}
+
+/** Per-model aggregation over [from, to]. Threads/sessions with no captured
+ * model are grouped under '' and filtered out by the UI. */
+export function modelAgg(db: Database, from: string, to: string): ModelAgg[] {
+  const rows = db
+    .prepare(
+      `SELECT m.model AS model,
+              COALESCE(t.threads, 0) AS threads,
+              COALESCE(s.sessions, 0) AS sessions,
+              COALESCE(s.activeMs, 0) AS activeMs,
+              COALESCE(s.turns, 0) AS turns,
+              COALESCE(s.tokensTotal, 0) AS tokensTotal
+         FROM (
+           SELECT DISTINCT COALESCE(model, '') AS model FROM thread_meta WHERE first_date BETWEEN ? AND ?
+           UNION SELECT DISTINCT COALESCE(model, '') AS model FROM sessions WHERE date BETWEEN ? AND ?
+         ) m
+         LEFT JOIN (
+           SELECT COALESCE(model, '') AS model, COUNT(*) AS threads FROM thread_meta
+             WHERE first_date BETWEEN ? AND ? GROUP BY COALESCE(model, '')
+         ) t ON t.model = m.model
+         LEFT JOIN (
+           SELECT COALESCE(model, '') AS model, COUNT(*) AS sessions, SUM(active_ms) AS activeMs,
+                  SUM(turns) AS turns, SUM(tokens_total) AS tokensTotal
+             FROM sessions WHERE date BETWEEN ? AND ? GROUP BY COALESCE(model, '')
+         ) s ON s.model = m.model
+         WHERE m.model <> ''`,
+    )
+    .all(from, to, from, to, from, to, from, to) as ModelAgg[];
+  return rows.sort((a, b) => b.activeMs - a.activeMs || b.threads - a.threads);
 }

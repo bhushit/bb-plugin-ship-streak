@@ -11,14 +11,17 @@ import { type BbPluginApi } from "@get-bb/plugin-sdk";
 import { rpcContract } from "./contract";
 import {
   activeDates,
+  backfillSessionModels,
   computeTotals,
   dailyAgg,
   getThreadMeta,
   insertSession,
   migrations,
+  modelAgg,
   projectAgg,
-  providerBreakdown,
+  providerAgg,
   sessionsOn,
+  setThreadModel,
   upsertThreadMeta,
   type SessionRow,
 } from "./db";
@@ -73,42 +76,72 @@ export default async function plugin(bb: BbPluginApi) {
   const weekStart = async (): Promise<0 | 1> =>
     (await settings.get()).weekStart === "monday" ? 1 : 0;
 
-  // ---- Live token capture (opt-in) --------------------------------------
-  // The latest `thread/tokenUsage/updated` event carries cumulative totals for
-  // the thread. We diff against the baseline stored at the last session close
-  // so each session gets its own delta.
-  async function captureTokenDelta(threadId: string): Promise<TokenTotals> {
-    const zero: TokenTotals = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+  const zeroTokens: TokenTotals = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+
+  // The model a thread most recently ran with, from the latest
+  // `client/turn/requested` event's `execution.model`.
+  async function fetchModel(threadId: string): Promise<string | null> {
     try {
       const rows = await bb.sdk.threads.events.list({
         threadId,
-        types: ["thread/tokenUsage/updated"],
+        types: ["client/turn/requested"],
         order: "desc",
         limit: "1",
       });
       const row = rows[0];
-      if (!row || row.type !== "thread/tokenUsage/updated") return zero;
-      const total = (
-        row.data as { tokenUsage?: { total?: Partial<TokenTotals> } }
-      ).tokenUsage?.total;
-      if (!total) return zero;
-      const cumulative: TokenTotals = {
-        inputTokens: total.inputTokens ?? 0,
-        outputTokens: total.outputTokens ?? 0,
-        totalTokens: total.totalTokens ?? 0,
-      };
-      const baseKey = `tok:${threadId}`;
-      const base = (await bb.storage.kv.get<TokenTotals>(baseKey)) ?? zero;
-      await bb.storage.kv.set(baseKey, cumulative);
-      return {
-        inputTokens: Math.max(0, cumulative.inputTokens - base.inputTokens),
-        outputTokens: Math.max(0, cumulative.outputTokens - base.outputTokens),
-        totalTokens: Math.max(0, cumulative.totalTokens - base.totalTokens),
-      };
+      if (!row || row.type !== "client/turn/requested") return null;
+      const model = (row.data as { execution?: { model?: string } }).execution?.model;
+      return model ?? null;
     } catch (err) {
-      bb.log.warn(`token capture failed for ${threadId}: ${String(err)}`);
-      return zero;
+      bb.log.warn(`model capture failed for ${threadId}: ${String(err)}`);
+      return null;
     }
+  }
+
+  // At session close, capture this session's token delta (vs. the baseline
+  // stored at the last close) and the model that ran it.
+  async function captureContext(
+    threadId: string,
+    trackTokens: boolean,
+  ): Promise<{ tokens: TokenTotals; model: string | null }> {
+    const result = { tokens: zeroTokens, model: null as string | null };
+    try {
+      const rows = await bb.sdk.threads.events.list({
+        threadId,
+        types: ["thread/tokenUsage/updated", "client/turn/requested"],
+        order: "desc",
+        limit: "20",
+      });
+      const turnRow = rows.find((r) => r.type === "client/turn/requested");
+      if (turnRow && turnRow.type === "client/turn/requested") {
+        const model = (turnRow.data as { execution?: { model?: string } }).execution?.model;
+        if (model) result.model = model;
+      }
+      if (trackTokens) {
+        const tokRow = rows.find((r) => r.type === "thread/tokenUsage/updated");
+        if (tokRow && tokRow.type === "thread/tokenUsage/updated") {
+          const total = (tokRow.data as { tokenUsage?: { total?: Partial<TokenTotals> } }).tokenUsage?.total;
+          if (total) {
+            const cumulative: TokenTotals = {
+              inputTokens: total.inputTokens ?? 0,
+              outputTokens: total.outputTokens ?? 0,
+              totalTokens: total.totalTokens ?? 0,
+            };
+            const baseKey = `tok:${threadId}`;
+            const base = (await bb.storage.kv.get<TokenTotals>(baseKey)) ?? zeroTokens;
+            await bb.storage.kv.set(baseKey, cumulative);
+            result.tokens = {
+              inputTokens: Math.max(0, cumulative.inputTokens - base.inputTokens),
+              outputTokens: Math.max(0, cumulative.outputTokens - base.outputTokens),
+              totalTokens: Math.max(0, cumulative.totalTokens - base.totalTokens),
+            };
+          }
+        }
+      }
+    } catch (err) {
+      bb.log.warn(`context capture failed for ${threadId}: ${String(err)}`);
+    }
+    return result;
   }
 
   // ---- Lifecycle tracking ------------------------------------------------
@@ -124,6 +157,7 @@ export default async function plugin(bb: BbPluginApi) {
       providerId: thread.providerId,
       createdAt: thread.createdAt,
       firstDate: toLocalDate(thread.createdAt),
+      model: null,
     });
   }
 
@@ -160,9 +194,7 @@ export default async function plugin(bb: BbPluginApi) {
     const providerId = open?.providerId ?? thread.providerId;
 
     const { trackTokens } = await settings.get();
-    const tokens = trackTokens
-      ? await captureTokenDelta(thread.id)
-      : { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+    const { tokens, model } = await captureContext(thread.id, trackTokens);
 
     const row: SessionRow = {
       threadId: thread.id,
@@ -177,8 +209,10 @@ export default async function plugin(bb: BbPluginApi) {
       tokensIn: tokens.inputTokens,
       tokensOut: tokens.outputTokens,
       tokensTotal: tokens.totalTokens,
+      model,
     };
     insertSession(db, row);
+    if (model) setThreadModel(db, thread.id, model);
     bb.realtime.publish(CHANGED, { reason: outcome });
   }
 
@@ -225,7 +259,8 @@ export default async function plugin(bb: BbPluginApi) {
       activeDates: [...dates],
       todayActiveMs: todayRow?.activeMs ?? 0,
       todaySessions: sessionsOn(db, today),
-      providers: providerBreakdown(db),
+      providers: providerAgg(db, from, today),
+      models: modelAgg(db, from, today),
     };
   }
 
@@ -238,20 +273,33 @@ export default async function plugin(bb: BbPluginApi) {
       if (threads.length === 0) break;
       for (const t of threads) {
         if (t.visibility === "hidden") continue;
-        if (getThreadMeta(db, t.id)) continue;
+        const existing = getThreadMeta(db, t.id);
+        if (existing) {
+          // Backfill the model for a thread we recorded before model capture.
+          if (!existing.model) {
+            const model = await fetchModel(t.id);
+            if (model) setThreadModel(db, t.id, model);
+          }
+          continue;
+        }
+        const model = await fetchModel(t.id);
         upsertThreadMeta(db, {
           threadId: t.id,
           projectId: t.projectId,
           providerId: t.providerId,
           createdAt: t.createdAt,
           firstDate: toLocalDate(t.createdAt),
+          model,
         });
         backfilled++;
       }
       offset += threads.length;
       if (threads.length < limit) break;
     }
-    if (backfilled > 0) bb.realtime.publish(CHANGED, { reason: "backfill" });
+    // Attribute model-less sessions to their thread's model so per-model
+    // time/tokens line up with per-model threads.
+    backfillSessionModels(db);
+    bb.realtime.publish(CHANGED, { reason: "backfill" });
     return backfilled;
   }
 

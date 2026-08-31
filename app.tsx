@@ -8,9 +8,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
   definePluginApp,
+  experimental_useProviders,
   useRealtime,
   useRpc,
-  useSettings,
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import type { rpcContract } from "./server";
@@ -18,7 +18,6 @@ import {
   buildHeatmap,
   computeBadges,
   computeMilestones,
-  computeNudge,
   computeStreak,
   formatCount,
   formatDuration,
@@ -42,11 +41,33 @@ type Overview = {
   activeDates: string[];
   todayActiveMs: number;
   todaySessions: { startedAt: number; endedAt: number }[];
-  providers: { providerId: string; sessions: number }[];
+  providers: Harness[];
+  models: ModelUsage[];
+};
+
+type Harness = {
+  providerId: string;
+  threads: number;
+  sessions: number;
+  activeMs: number;
+  turns: number;
+  tokensTotal: number;
+};
+
+type ModelUsage = {
+  model: string;
+  threads: number;
+  sessions: number;
+  activeMs: number;
+  turns: number;
+  tokensTotal: number;
 };
 
 type Metric = "activeTime" | "threads" | "tokens";
-type TabId = "overview" | "timeline" | "projects" | "tokens";
+type TabId = "calendar" | "timeline" | "projects" | "harness";
+
+/** id → display name + themed icon url, from the host's provider roster. */
+type ProviderInfo = Map<string, { name: string; logoUrl: string | null }>;
 
 const RANGES = [
   { label: "30d", days: 30 },
@@ -111,6 +132,66 @@ function prettyDate(date: string): string {
   const d = parseDate(date);
   return `${MONTHS_SHORT[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
 }
+function shortDate(date: string): string {
+  const d = parseDate(date);
+  return `${MONTHS_SHORT[d.getMonth()]} ${d.getDate()}`;
+}
+function clockTime(ms: number): string {
+  const d = new Date(ms);
+  const h = d.getHours();
+  const m = d.getMinutes();
+  const period = h < 12 ? "a" : "p";
+  const hr = h % 12 === 0 ? 12 : h % 12;
+  return `${hr}:${String(m).padStart(2, "0")}${period}`;
+}
+/** "38m" | "3 threads" | "17.2M tokens" — the metric with its own unit. */
+function describeMetric(value: number, metric: Metric): string {
+  if (metric === "activeTime") return formatDuration(value);
+  if (metric === "tokens") return `${formatCount(value)} tokens`;
+  return `${value} ${value === 1 ? "thread" : "threads"}`;
+}
+/** The bare metric value for the big hero number (no unit word). */
+function bigMetric(value: number, metric: Metric): string {
+  if (metric === "activeTime") return formatDuration(value);
+  if (metric === "tokens") return formatCount(value);
+  return String(value);
+}
+/** The metric's noun for captions: "active time" | "threads" | "tokens". */
+function metricNoun(metric: Metric): string {
+  if (metric === "activeTime") return "active time";
+  if (metric === "tokens") return "tokens";
+  return "threads";
+}
+/** "claude-opus-4-8[1m]" → "Opus 4.8", "gpt-5.6-sol" → "GPT 5.6 Sol". */
+function prettyModel(id: string): string {
+  const cleaned = id.replace(/\[[^\]]*\]/g, "");
+  const tokens = cleaned.split(/[-_]/).filter(Boolean);
+  const merged: string[] = [];
+  for (const tok of tokens) {
+    const last = merged[merged.length - 1];
+    if (/^\d+$/.test(tok) && last !== undefined && /^[\d.]+$/.test(last)) {
+      merged[merged.length - 1] = `${last}.${tok}`;
+    } else {
+      merged.push(tok);
+    }
+  }
+  const vendorDrop = new Set(["claude", "anthropic"]);
+  const words = merged.length > 1 && vendorDrop.has(merged[0].toLowerCase()) ? merged.slice(1) : merged;
+  return words
+    .map((w) => {
+      const lw = w.toLowerCase();
+      if (lw === "gpt") return "GPT";
+      if (/^[\d.]+$/.test(w)) return w;
+      return w.charAt(0).toUpperCase() + w.slice(1);
+    })
+    .join(" ");
+}
+
+function usageValue(x: { activeMs: number; tokensTotal: number; threads: number }, metric: Metric): number {
+  if (metric === "activeTime") return x.activeMs;
+  if (metric === "tokens") return x.tokensTotal;
+  return x.threads;
+}
 
 // ---------------------------------------------------------------------------
 // Data hook
@@ -140,28 +221,38 @@ function useOverview(days: number) {
 // Small presentational pieces
 // ---------------------------------------------------------------------------
 
-function StatCard({
-  icon,
-  label,
-  value,
-  sub,
-}: {
-  icon: string;
-  label: string;
-  value: string;
-  sub?: string;
-}) {
+function StatCard({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
-    <Card className="usage-stat">
+    <Card>
       <CardContent className="p-4">
-        <div className="flex items-center gap-2 text-muted-foreground text-xs font-medium uppercase tracking-wide">
-          <span aria-hidden>{icon}</span>
-          {label}
-        </div>
-        <div className="mt-1 text-2xl font-semibold text-foreground tabular-nums">{value}</div>
-        {sub ? <div className="text-xs text-muted-foreground mt-0.5">{sub}</div> : null}
+        <div className="text-muted-foreground text-xs font-medium uppercase tracking-wide">{label}</div>
+        <div className="mt-2 text-[26px] font-semibold text-foreground tabular-nums leading-none">{value}</div>
+        <div className="text-xs text-muted-foreground mt-1.5 min-h-[1rem]">{sub ?? ""}</div>
       </CardContent>
     </Card>
+  );
+}
+
+/** Chart header: title on the left, a live readout on the right (default
+ * aggregate, or the hovered item) — reusing the otherwise-wasted top space. */
+function ChartHead({ title, readout }: { title: string; readout: string }) {
+  return (
+    <div className="usage-chart-head">
+      <h3 className="text-sm font-semibold text-foreground">{title}</h3>
+      <span className="usage-chart-readout tabular-nums">{readout}</span>
+    </div>
+  );
+}
+
+/** A provider glyph drawn as a currentColor mask, so it follows the theme. */
+function ProviderIcon({ url, className }: { url: string | null; className?: string }) {
+  if (!url) return null;
+  return (
+    <span
+      className={cn("usage-provider-icon", className)}
+      style={{ maskImage: `url(${url})`, WebkitMaskImage: `url(${url})` }}
+      aria-hidden
+    />
   );
 }
 
@@ -178,16 +269,20 @@ function SectionTitle({ children, hint }: { children: ReactNode; hint?: string }
 // Heatmap
 // ---------------------------------------------------------------------------
 
-const CELL = 12;
 const GAP = 3;
+const GUTTER = 26; // left column for weekday labels
+const MIN_CELL = 10;
+const MAX_CELL = 14;
 
 function Heatmap({
   daily,
+  days,
   today,
   weekStart,
   metric,
 }: {
   daily: DayAgg[];
+  days: number;
   today: string;
   weekStart: 0 | 1;
   metric: Metric;
@@ -198,67 +293,86 @@ function Heatmap({
     return m;
   }, [daily, metric]);
 
-  // ~26 weeks (half a year) fits most panels; horizontal scroll covers more.
-  const weeks = Math.min(53, Math.max(12, Math.ceil((daily.length || 90) / 7) + 1));
+  // Span the selected range so the calendar grows with it (capped at a year).
+  const weeks = Math.min(53, Math.max(9, Math.ceil(days / 7) + 1));
   const heat = useMemo(
     () => buildHeatmap(values, today, weeks, weekStart),
     [values, today, weeks, weekStart],
   );
 
-  const width = heat.weeks.length * (CELL + GAP) + 30;
-  const height = 7 * (CELL + GAP) + 20;
-  const rowLabels = weekStart === 1 ? [1, 3, 5] : [1, 3, 5]; // Mon, Wed, Fri
+  // Measure the container so cells grow to fill the available width.
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [containerWidth, setContainerWidth] = useState(0);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    setContainerWidth(el.clientWidth);
+    const ro = new ResizeObserver((entries) => setContainerWidth(entries[0].contentRect.width));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const cols = heat.weeks.length;
+  const fit = containerWidth > 0 ? Math.floor((containerWidth - GUTTER) / cols) - GAP : 15;
+  const cellSize = Math.max(MIN_CELL, Math.min(MAX_CELL, fit));
+
+  const width = cols * (cellSize + GAP) + GUTTER;
+  const height = 7 * (cellSize + GAP) + 20;
+  const rowLabels = [1, 3, 5]; // Mon, Wed, Fri
+
+  const [hover, setHover] = useState<string | null>(null);
+
+  // Default readout: total for the range + how many days were active.
+  const totalInRange = daily.reduce((s, d) => s + metricValue(d, metric), 0);
+  const activeDays = daily.filter((d) => metricValue(d, metric) > 0).length;
+  const defaultReadout = `${describeMetric(totalInRange, metric)} · ${activeDays} active days`;
+  const readout = hover
+    ? `${shortDate(hover)} · ${describeMetric(values.get(hover) ?? 0, metric)}`
+    : defaultReadout;
 
   return (
-    <div className="usage-heatmap-scroll">
-      <svg width={width} height={height} role="img" aria-label="Activity heatmap">
-        {/* Month labels */}
-        {heat.monthLabels.map((m) => (
-          <text
-            key={`${m.col}-${m.label}`}
-            x={30 + m.col * (CELL + GAP)}
-            y={9}
-            className="usage-heat-label"
-          >
-            {m.label}
-          </text>
-        ))}
-        {/* Weekday labels */}
-        {rowLabels.map((row) => {
-          const dow = (row + weekStart) % 7;
-          return (
-            <text key={row} x={0} y={20 + row * (CELL + GAP) + CELL - 2} className="usage-heat-label">
-              {WEEKDAYS[dow].slice(0, 1)}
+    <div>
+      <ChartHead title="Activity" readout={readout} />
+      <div className="usage-heatmap-scroll" ref={scrollRef}>
+        <svg width={width} height={height} role="img" aria-label="Activity heatmap">
+          {heat.monthLabels.map((m) => (
+            <text key={`${m.col}-${m.label}`} x={GUTTER + m.col * (cellSize + GAP)} y={9} className="usage-heat-label">
+              {m.label}
             </text>
-          );
-        })}
-        {/* Cells */}
-        {heat.weeks.map((week, col) =>
-          week.map((cell, row) =>
-            cell.inRange ? (
-              <rect
-                key={cell.date}
-                x={30 + col * (CELL + GAP)}
-                y={20 + row * (CELL + GAP)}
-                width={CELL}
-                height={CELL}
-                rx={2}
-                className={cn("usage-heat-cell", `usage-heat-l${cell.level}`)}
-              >
-                <title>
-                  {prettyDate(cell.date)}: {formatMetric(cell.value, metric)} {metricLabel(metric)}
-                </title>
-              </rect>
-            ) : null,
-          ),
-        )}
-      </svg>
-      <div className="flex items-center gap-1.5 text-xs text-muted-foreground mt-1 pl-[30px]">
-        <span>Less</span>
-        {[0, 1, 2, 3, 4].map((l) => (
-          <span key={l} className={cn("usage-heat-swatch", `usage-heat-l${l}`)} />
-        ))}
-        <span>More</span>
+          ))}
+          {rowLabels.map((row) => {
+            const dow = (row + weekStart) % 7;
+            return (
+              <text key={row} x={0} y={20 + row * (cellSize + GAP) + cellSize - 2} className="usage-heat-label">
+                {WEEKDAYS[dow].slice(0, 1)}
+              </text>
+            );
+          })}
+          {heat.weeks.map((week, col) =>
+            week.map((cell, row) =>
+              cell.inRange ? (
+                <rect
+                  key={cell.date}
+                  x={GUTTER + col * (cellSize + GAP)}
+                  y={20 + row * (cellSize + GAP)}
+                  width={cellSize}
+                  height={cellSize}
+                  rx={2}
+                  className={cn("usage-heat-cell", `usage-heat-l${cell.level}`)}
+                  onMouseEnter={() => setHover(cell.date)}
+                  onMouseLeave={() => setHover((h) => (h === cell.date ? null : h))}
+                />
+              ) : null,
+            ),
+          )}
+        </svg>
+        <div className="flex items-center gap-1.5 text-xs text-muted-foreground mt-1 pl-[26px]">
+          <span>Less</span>
+          {[0, 1, 2, 3, 4].map((l) => (
+            <span key={l} className={cn("usage-heat-swatch", `usage-heat-l${l}`)} />
+          ))}
+          <span>More</span>
+        </div>
       </div>
     </div>
   );
@@ -309,35 +423,41 @@ function Timeline({
   }, [daily, group, weekStart, metric]);
 
   const max = bars.reduce((m, [, v]) => Math.max(m, v), 0) || 1;
+  const total = bars.reduce((s, [, v]) => s + v, 0);
+  const [hover, setHover] = useState<string | null>(null);
+  const hovered = hover ? bars.find(([k]) => k === hover) : undefined;
+  const readout = hovered
+    ? `${groupLabel(hovered[0], group)} · ${describeMetric(hovered[1], metric)}`
+    : `${describeMetric(total, metric)} · per ${group}`;
 
   return (
     <div>
-      <div className="flex gap-1 mb-3">
-        {(["day", "week", "month"] as Group[]).map((g) => (
-          <Button
-            key={g}
-            size="sm"
-            variant={group === g ? "secondary" : "ghost"}
-            onClick={() => setGroup(g)}
-          >
-            {g[0].toUpperCase() + g.slice(1)}
-          </Button>
-        ))}
+      <div className="usage-chart-head">
+        <div className="usage-segmented">
+          {(["day", "week", "month"] as Group[]).map((g) => (
+            <button key={g} className={cn("usage-seg", group === g && "usage-seg-on")} onClick={() => setGroup(g)}>
+              {g[0].toUpperCase() + g.slice(1)}
+            </button>
+          ))}
+        </div>
+        <span className="usage-chart-readout tabular-nums">{readout}</span>
       </div>
       <div className="usage-bars">
         {bars.map(([key, value]) => (
-          <div key={key} className="usage-bar-col" title={`${groupLabel(key, group)}: ${formatMetric(value, metric)}`}>
+          <div
+            key={key}
+            className="usage-bar-col"
+            onMouseEnter={() => setHover(key)}
+            onMouseLeave={() => setHover((h) => (h === key ? null : h))}
+          >
             <div className="usage-bar-track">
               <div
-                className="usage-bar-fill"
+                className={cn("usage-bar-fill", hover === key && "usage-bar-fill-on")}
                 style={{ height: `${Math.max(2, (value / max) * 100)}%` }}
               />
             </div>
           </div>
         ))}
-      </div>
-      <div className="text-xs text-muted-foreground mt-2">
-        {formatMetric(max, metric)} peak · {metricLabel(metric)} per {group}
       </div>
     </div>
   );
@@ -434,45 +554,128 @@ function Achievements({ totals, longestStreak, currentStreak }: { totals: Totals
 }
 
 // ---------------------------------------------------------------------------
-// Tokens (optional secondary view)
+// Harness — how your work splits across agents/models, by the chosen metric
 // ---------------------------------------------------------------------------
 
-function Tokens({ daily, providers }: { daily: DayAgg[]; providers: { providerId: string; sessions: number }[] }) {
-  const bars = daily.filter((d) => d.tokensTotal > 0);
-  const max = bars.reduce((m, d) => Math.max(m, d.tokensTotal), 0) || 1;
-  const total = daily.reduce((s, d) => s + d.tokensTotal, 0);
+type BreakdownBy = "harness" | "model";
 
-  if (total === 0) {
+interface BreakItem {
+  key: string;
+  name: string;
+  logoUrl: string | null;
+  value: number;
+  any: number; // total activity across all metrics — keeps the set consistent
+}
+
+function HarnessView({
+  providers,
+  models,
+  metric,
+  providerInfo,
+}: {
+  providers: Harness[];
+  models: ModelUsage[];
+  metric: Metric;
+  providerInfo: ProviderInfo;
+}) {
+  const [by, setBy] = useState<BreakdownBy>("harness");
+  const [hover, setHover] = useState<string | null>(null);
+
+  // Keep the SAME set of harnesses/models across every metric (sorted by the
+  // selected one) so switching Time/Threads/Tokens never changes which rows
+  // appear — a row simply shows "—" when it has no data for that metric yet.
+  const anyValue = (x: { activeMs: number; tokensTotal: number; threads: number }) =>
+    x.activeMs + x.tokensTotal + x.threads;
+  const items: BreakItem[] = (
+    by === "harness"
+      ? providers.map((p) => ({
+          key: p.providerId,
+          name: providerInfo.get(p.providerId)?.name ?? p.providerId,
+          logoUrl: providerInfo.get(p.providerId)?.logoUrl ?? null,
+          value: usageValue(p, metric),
+          any: anyValue(p),
+        }))
+      : models.map((m) => ({
+          key: m.model,
+          name: prettyModel(m.model),
+          logoUrl: null,
+          value: usageValue(m, metric),
+          any: anyValue(m),
+        }))
+  )
+    .filter((x) => x.any > 0)
+    .sort((a, b) => b.value - a.value || b.any - a.any);
+
+  const total = items.reduce((s, x) => s + x.value, 0);
+  const denom = total || 1;
+  const hovered = hover ? items.find((x) => x.key === hover) : undefined;
+
+  const toggle = (
+    <div className="usage-chart-head">
+      <div className="usage-segmented">
+        <button className={cn("usage-seg", by === "harness" && "usage-seg-on")} onClick={() => setBy("harness")}>
+          Harness
+        </button>
+        <button className={cn("usage-seg", by === "model" && "usage-seg-on")} onClick={() => setBy("model")}>
+          Model
+        </button>
+      </div>
+    </div>
+  );
+
+  if (items.length === 0) {
     return (
-      <p className="text-sm text-muted-foreground">
-        No token data captured yet. New sessions will record token deltas while tracking is on.
-      </p>
+      <div>
+        {toggle}
+        <p className="text-sm text-muted-foreground">
+          {by === "model"
+            ? "No model data yet — it's captured as you run threads."
+            : "No harness activity in this range yet."}
+        </p>
+      </div>
     );
   }
 
+  const hasMetric = total > 0;
+
   return (
-    <div className="space-y-5">
-      <div className="text-sm text-muted-foreground">
-        <span className="text-2xl font-semibold text-foreground tabular-nums">{formatCount(total)}</span> tokens in range
+    <div>
+      {toggle}
+      <div className="mb-5">
+        <div className="usage-bignum tabular-nums">
+          {hovered ? (hovered.value > 0 ? bigMetric(hovered.value, metric) : "—") : hasMetric ? bigMetric(total, metric) : "—"}
+        </div>
+        <div className="text-xs text-muted-foreground mt-1">
+          {hovered ? `${metricNoun(metric)} · ${hovered.name}` : `${metricNoun(metric)} in range`}
+        </div>
       </div>
-      <div className="usage-bars">
-        {daily.map((d) => (
-          <div key={d.date} className="usage-bar-col" title={`${prettyDate(d.date)}: ${formatCount(d.tokensTotal)} tokens`}>
-            <div className="usage-bar-track">
-              <div className="usage-bar-fill" style={{ height: `${Math.max(0, (d.tokensTotal / max) * 100)}%` }} />
-            </div>
-          </div>
+      <div className="usage-share">
+        {items.map((x, i) => (
+          <div
+            key={x.key}
+            className={cn("usage-share-seg", `usage-share-${i % 5}`)}
+            style={{ width: `${(x.value / denom) * 100}%` }}
+            onMouseEnter={() => setHover(x.key)}
+            onMouseLeave={() => setHover((h) => (h === x.key ? null : h))}
+          />
         ))}
       </div>
-      <div>
-        <SectionTitle>By provider</SectionTitle>
-        <div className="flex flex-wrap gap-2">
-          {providers.map((p) => (
-            <span key={p.providerId} className="usage-chip">
-              {p.providerId} · {p.sessions}
+      <div className="mt-4 space-y-2">
+        {items.map((x, i) => (
+          <div
+            key={x.key}
+            className="flex items-center gap-2 text-sm"
+            onMouseEnter={() => setHover(x.key)}
+            onMouseLeave={() => setHover((h) => (h === x.key ? null : h))}
+          >
+            <span className={cn("usage-share-dot", `usage-share-${i % 5}`)} aria-hidden />
+            {x.logoUrl ? <ProviderIcon url={x.logoUrl} /> : null}
+            <span className="text-foreground">{x.name}</span>
+            <span className="ml-auto text-muted-foreground tabular-nums text-xs">
+              {x.value > 0 ? `${describeMetric(x.value, metric)} · ${Math.round((x.value / denom) * 100)}%` : "—"}
             </span>
-          ))}
-        </div>
+          </div>
+        ))}
       </div>
     </div>
   );
@@ -482,7 +685,15 @@ function Tokens({ daily, providers }: { daily: DayAgg[]; providers: { providerId
 // Today — the glanceable "where am I in the day" block
 // ---------------------------------------------------------------------------
 
-function TodayBand({ sessions, now }: { sessions: { startedAt: number; endedAt: number }[]; now: number }) {
+function TodayBand({
+  sessions,
+  now,
+  onHover,
+}: {
+  sessions: { startedAt: number; endedAt: number }[];
+  now: number;
+  onHover: (index: number | null) => void;
+}) {
   const dayStart = new Date();
   dayStart.setHours(0, 0, 0, 0);
   const HOUR = 3_600_000;
@@ -508,6 +719,8 @@ function TodayBand({ sessions, now }: { sessions: { startedAt: number; endedAt: 
             key={i}
             className="usage-band-seg"
             style={{ left: `${pct(s.startedAt)}%`, width: `${Math.max(0.8, pct(s.endedAt) - pct(s.startedAt))}%` }}
+            onMouseEnter={() => onHover(i)}
+            onMouseLeave={() => onHover(null)}
           />
         ))}
         <div className="usage-band-now" style={{ left: `${pct(now)}%` }} />
@@ -550,16 +763,22 @@ function TodayBlock({
   const pr = useCountUp(day.projects);
   const tk = useCountUp(day.tokensTotal);
   const now = Date.now();
+  const [hover, setHover] = useState<number | null>(null);
+
+  const hovered = hover !== null ? sessions[hover] : undefined;
+  const headRight = hovered
+    ? `${clockTime(hovered.startedAt)}–${clockTime(hovered.endedAt)} · ${formatDuration(hovered.endedAt - hovered.startedAt)}`
+    : prettyDate(today);
 
   return (
     <Card>
       <CardContent className="p-4">
         <div className="flex items-baseline justify-between mb-3">
           <h3 className="text-sm font-semibold text-foreground">Today</h3>
-          <span className="text-xs text-muted-foreground">{prettyDate(today)}</span>
+          <span className="text-xs text-muted-foreground tabular-nums">{headRight}</span>
         </div>
         <div className="usage-today">
-          <TodayBand sessions={sessions} now={now} />
+          <TodayBand sessions={sessions} now={now} onHover={setHover} />
           <div className="usage-readouts">
             <Readout label="Active" value={formatDuration(Math.round(aMs))} />
             <Readout label="Threads" value={String(Math.round(th))} />
@@ -577,23 +796,22 @@ function TodayBlock({
 // ---------------------------------------------------------------------------
 
 function UsagePage() {
-  const [rangeDays, setRangeDays] = useState(90);
+  const [rangeDays, setRangeDays] = useState(182);
   const [metric, setMetric] = useState<Metric>("activeTime");
-  const [tab, setTab] = useState<TabId>("overview");
+  const [tab, setTab] = useState<TabId>("calendar");
   const { rpc, data, error } = useOverview(rangeDays);
-  const settings = useSettings();
-  const nudgesEnabled = settings.values?.nudges !== false;
+
+  const providersState = experimental_useProviders();
+  const providerInfo: ProviderInfo = useMemo(() => {
+    const m: ProviderInfo = new Map();
+    for (const p of providersState.providers) m.set(p.id, { name: p.displayName, logoUrl: p.logoUrl });
+    return m;
+  }, [providersState.providers]);
 
   const streak = useMemo(() => {
     if (!data) return { current: 0, longest: 0 };
     return computeStreak(new Set(data.activeDates), data.today);
   }, [data]);
-
-  const nudge = useMemo(() => {
-    if (!data || !nudgesEnabled) return null;
-    const todayActive = data.activeDates.includes(data.today);
-    return computeNudge(data.totals, streak, data.todayActiveMs, todayActive);
-  }, [data, streak, nudgesEnabled]);
 
   const backfill = useCallback(() => {
     rpc.call("recompute", { backfill: true }).then(
@@ -609,142 +827,130 @@ function UsagePage() {
     return <div className="p-6 text-sm text-muted-foreground">Loading activity…</div>;
   }
 
-  const rangeActiveMs = data.daily.reduce((s, d) => s + d.activeMs, 0);
-  const rangeThreads = data.daily.reduce((s, d) => s + d.threads, 0);
   const todayRow: DayAgg =
     data.daily.find((d) => d.date === data.today) ??
     { date: data.today, threads: 0, sessions: 0, activeMs: 0, turns: 0, projects: 0, tokensTotal: 0 };
 
   const tabs: { id: TabId; label: string }[] = [
-    { id: "overview", label: "Overview" },
+    { id: "calendar", label: "Activity" },
     { id: "timeline", label: "Timeline" },
     { id: "projects", label: "Projects" },
-    ...(data.trackTokens ? [{ id: "tokens" as TabId, label: "Tokens" }] : []),
+    { id: "harness", label: "Harness" },
   ];
 
   return (
-    <div className="usage-root mx-auto w-full max-w-5xl p-4 md:p-6 space-y-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+    <div className="usage-scroll">
+      <div className="usage-root mx-auto w-full max-w-4xl p-4 md:p-6 space-y-5">
+        {/* Header */}
+        <div className="flex items-center justify-between gap-3">
           <h2 className="text-xl font-semibold text-foreground">AI Activity</h2>
-          <p className="text-sm text-muted-foreground">How you work with AI — stored locally, just for you.</p>
+          <Button size="sm" variant="outline" onClick={backfill}>
+            Import history
+          </Button>
         </div>
-        <div className="flex items-center gap-2">
-          <div className="usage-segmented">
-            {RANGES.map((r) => (
+
+        {/* Today */}
+        <TodayBlock
+          today={data.today}
+          day={todayRow}
+          activeMs={data.todayActiveMs}
+          sessions={data.todaySessions}
+          trackTokens={data.trackTokens}
+        />
+
+        {/* Divider into the all-time section */}
+        <div className="usage-divider">
+          <span className="usage-divider-label">All-time</span>
+        </div>
+
+        {/* All-time summary cards */}
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <StatCard label="Current streak" value={`${streak.current}d`} sub={`Best ${streak.longest}d`} />
+          <StatCard label="Active time" value={formatDuration(data.totals.activeMs)} sub={`${data.totals.activeDays} active days`} />
+          <StatCard label="Threads" value={String(data.totals.threads)} sub={`${data.totals.turns} turns`} />
+          <StatCard label="Projects" value={String(data.totals.projects)} sub={`${data.totals.providers} harnesses`} />
+        </div>
+
+        {/* History: tabs + the controls that drive them, co-located */}
+        <div className="usage-controls">
+          <div className="usage-tabs">
+            {tabs.map((t) => (
               <button
-                key={r.days}
-                className={cn("usage-seg", rangeDays === r.days && "usage-seg-on")}
-                onClick={() => setRangeDays(r.days)}
+                key={t.id}
+                className={cn("usage-tab", tab === t.id && "usage-tab-on")}
+                onClick={() => setTab(t.id)}
               >
-                {r.label}
+                {t.label}
               </button>
             ))}
           </div>
-          <div className="usage-segmented">
-            <button className={cn("usage-seg", metric === "activeTime" && "usage-seg-on")} onClick={() => setMetric("activeTime")}>
-              Time
-            </button>
-            <button className={cn("usage-seg", metric === "threads" && "usage-seg-on")} onClick={() => setMetric("threads")}>
-              Threads
-            </button>
-            {data.trackTokens ? (
-              <button className={cn("usage-seg", metric === "tokens" && "usage-seg-on")} onClick={() => setMetric("tokens")}>
-                Tokens
+          <div className="flex items-center gap-2">
+            <div className="usage-segmented">
+              {RANGES.map((r) => (
+                <button
+                  key={r.days}
+                  className={cn("usage-seg", rangeDays === r.days && "usage-seg-on")}
+                  onClick={() => setRangeDays(r.days)}
+                >
+                  {r.label}
+                </button>
+              ))}
+            </div>
+            <div className="usage-segmented">
+              <button className={cn("usage-seg", metric === "activeTime" && "usage-seg-on")} onClick={() => setMetric("activeTime")}>
+                Time
               </button>
-            ) : null}
+              <button className={cn("usage-seg", metric === "threads" && "usage-seg-on")} onClick={() => setMetric("threads")}>
+                Threads
+              </button>
+              {data.trackTokens ? (
+                <button className={cn("usage-seg", metric === "tokens" && "usage-seg-on")} onClick={() => setMetric("tokens")}>
+                  Tokens
+                </button>
+              ) : null}
+            </div>
           </div>
         </div>
-      </div>
 
-      {/* Today */}
-      <TodayBlock
-        today={data.today}
-        day={todayRow}
-        activeMs={data.todayActiveMs}
-        sessions={data.todaySessions}
-        trackTokens={data.trackTokens}
-      />
+        {tab === "calendar" ? (
+          <div className="space-y-5">
+            <Card>
+              <CardContent className="p-4">
+                <Heatmap daily={data.daily} days={rangeDays} today={data.today} weekStart={data.weekStart} metric={metric} />
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-4">
+                <Achievements totals={data.totals} currentStreak={streak.current} longestStreak={streak.longest} />
+              </CardContent>
+            </Card>
+          </div>
+        ) : null}
 
-      {/* Nudge */}
-      {nudge ? (
-        <div className="usage-nudge">
-          <span aria-hidden>💡</span>
-          <span>{nudge}</span>
-        </div>
-      ) : null}
-
-      {/* Summary cards */}
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <StatCard icon="🔥" label="Current streak" value={`${streak.current}d`} sub={`Best: ${streak.longest}d`} />
-        <StatCard icon="⏱️" label={`Active (${rangeDays}d)`} value={formatDuration(rangeActiveMs)} sub={`${rangeThreads} threads`} />
-        <StatCard icon="🧵" label="All-time threads" value={String(data.totals.threads)} sub={`${data.totals.turns} turns`} />
-        <StatCard icon="📁" label="Projects" value={String(data.totals.projects)} sub={`${data.totals.providers} providers`} />
-      </div>
-
-      {/* Tabs */}
-      <div className="usage-tabs">
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            className={cn("usage-tab", tab === t.id && "usage-tab-on")}
-            onClick={() => setTab(t.id)}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
-
-      {tab === "overview" ? (
-        <div className="space-y-6">
+        {tab === "timeline" ? (
           <Card>
             <CardContent className="p-4">
-              <SectionTitle hint={`${metricLabel(metric)} · last ${rangeDays} days`}>Activity calendar</SectionTitle>
-              <Heatmap daily={data.daily} today={data.today} weekStart={data.weekStart} metric={metric} />
+              <Timeline daily={data.daily} metric={metric} weekStart={data.weekStart} />
             </CardContent>
           </Card>
+        ) : null}
+
+        {tab === "projects" ? (
           <Card>
             <CardContent className="p-4">
-              <Achievements totals={data.totals} currentStreak={streak.current} longestStreak={streak.longest} />
+              <ChartHead title="Across projects" readout={`${data.projects.length} projects`} />
+              <Projects projects={data.projects} metric={metric} />
             </CardContent>
           </Card>
-        </div>
-      ) : null}
+        ) : null}
 
-      {tab === "timeline" ? (
-        <Card>
-          <CardContent className="p-4">
-            <SectionTitle hint={`${metricLabel(metric)}`}>Timeline</SectionTitle>
-            <Timeline daily={data.daily} metric={metric} weekStart={data.weekStart} />
-          </CardContent>
-        </Card>
-      ) : null}
-
-      {tab === "projects" ? (
-        <Card>
-          <CardContent className="p-4">
-            <SectionTitle hint={`${data.projects.length} projects · last ${rangeDays} days`}>Across projects</SectionTitle>
-            <Projects projects={data.projects} metric={metric} />
-          </CardContent>
-        </Card>
-      ) : null}
-
-      {tab === "tokens" ? (
-        <Card>
-          <CardContent className="p-4">
-            <SectionTitle hint="optional · secondary">Token usage</SectionTitle>
-            <Tokens daily={data.daily} providers={data.providers} />
-          </CardContent>
-        </Card>
-      ) : null}
-
-      {/* Footer */}
-      <div className="flex items-center justify-between text-xs text-muted-foreground pt-2">
-        <span>Data is stored locally in this plugin's database. Nothing leaves your machine.</span>
-        <Button size="sm" variant="outline" onClick={backfill}>
-          Import history
-        </Button>
+        {tab === "harness" ? (
+          <Card>
+            <CardContent className="p-4">
+              <HarnessView providers={data.providers} models={data.models} metric={metric} providerInfo={providerInfo} />
+            </CardContent>
+          </Card>
+        ) : null}
       </div>
     </div>
   );
